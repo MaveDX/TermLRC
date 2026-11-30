@@ -101,6 +101,14 @@ pub struct Settings {
     pub enable_metadata_identify: bool,
     pub save_lrc_file: bool,
     pub save_lrc_threshold: f64,
+    #[serde(
+        alias = "unmatched_lrc_dir",
+        alias = "streamed_lrc_dir",
+        alias = "fallback_lrc_dir"
+    )]
+    pub loose_lrc_dir: String,
+    #[serde(alias = "organize_lrc")]
+    pub organise_lrc: bool,
     #[serde(alias = "only_show_local_lyrics", alias = "display_local_only")]
     pub local_only_lyrics: bool,
     pub fallback_priority: Vec<String>,
@@ -162,6 +170,8 @@ impl Default for Settings {
             enable_metadata_identify: true,
             save_lrc_file: true,
             save_lrc_threshold: 0.85,
+            loose_lrc_dir: String::from("Loose"),
+            organise_lrc: true,
             local_only_lyrics: false,
             fallback_priority: vec![
                 String::from("lrcmux"),
@@ -306,7 +316,30 @@ impl Settings {
         if let Some(smart_id) = cli.smart_identification {
             self.smart_identification = smart_id;
         }
+        if let Some(ref loose_dir) = cli.loose_lrc_dir {
+            if let Some(s) = loose_dir.to_str() {
+                self.loose_lrc_dir = s.to_string();
+            }
+        }
+        if let Some(organise) = cli.organise_lrc {
+            self.organise_lrc = organise;
+        }
         *self = self.clone().sanitized();
+    }
+
+    /// Resolve `loose_lrc_dir` where unmatched/streamed `.lrc` files are stored.
+    /// Relative paths are resolved inside `lyrics_dir`; absolute or `~/...` paths are used directly.
+    pub fn resolved_loose_lrc_dir(&self, lyrics_dir: &Path) -> Option<PathBuf> {
+        let trimmed = self.loose_lrc_dir.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let expanded = expand_tilde(&PathBuf::from(trimmed));
+        if expanded.is_absolute() {
+            Some(expanded)
+        } else {
+            Some(lyrics_dir.join(expanded))
+        }
     }
 
     pub fn resolved_blacklist_dirs(&self) -> Vec<PathBuf> {

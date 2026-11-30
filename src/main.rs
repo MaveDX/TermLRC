@@ -67,7 +67,14 @@ impl App {
         let s = settings_mgr.settings();
         let lyrics_dir = s.resolved_lyrics_dir(&cli);
         let blacklist_dirs = s.resolved_blacklist_dirs();
-        let matcher = LrcMatcher::with_blacklist(lyrics_dir, s.match_threshold, blacklist_dirs);
+        let loose_lrc_dir = s.resolved_loose_lrc_dir(&lyrics_dir);
+        let matcher = LrcMatcher::with_config(
+            lyrics_dir,
+            s.match_threshold,
+            blacklist_dirs,
+            loose_lrc_dir,
+            s.organise_lrc,
+        );
         let tracker = MprisTracker::new(s.player.clone(), s.mpris_poll_ms);
         let fallback_worker = FallbackWorker::new();
         let ui = UiState::from_settings(s);
@@ -312,10 +319,14 @@ impl App {
                 .update_config(updated.player.clone(), updated.mpris_poll_ms);
             let new_dir = updated.resolved_lyrics_dir(&self.cli);
             let new_blacklist = updated.resolved_blacklist_dirs();
-            if self
-                .matcher
-                .update_config(new_dir, updated.match_threshold, new_blacklist)
-            {
+            let new_loose_dir = updated.resolved_loose_lrc_dir(&new_dir);
+            if self.matcher.update_config(
+                new_dir,
+                updated.match_threshold,
+                new_blacklist,
+                new_loose_dir,
+                updated.organise_lrc,
+            ) {
                 self.has_searched_current_play = false;
                 self.match_current_track(true, false);
             }

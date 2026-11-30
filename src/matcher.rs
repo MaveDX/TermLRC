@@ -501,6 +501,8 @@ pub struct LrcMatcher {
     root_dir: PathBuf,
     match_threshold: f64,
     blacklist_dirs: Vec<PathBuf>,
+    loose_lrc_dir: Option<PathBuf>,
+    organise_lrc: bool,
     entries: Vec<IndexedLrc>,
 }
 
@@ -512,15 +514,29 @@ impl LrcMatcher {
     }
 
     /// Create a new matcher with an explicit list of blacklisted directories.
+    #[cfg(test)]
     pub fn with_blacklist(
         root_dir: PathBuf,
         match_threshold: f64,
         blacklist_dirs: Vec<PathBuf>,
     ) -> Self {
+        Self::with_config(root_dir, match_threshold, blacklist_dirs, None, true)
+    }
+
+    /// Create a new matcher with full configuration including `loose_lrc_dir` and `organise_lrc`.
+    pub fn with_config(
+        root_dir: PathBuf,
+        match_threshold: f64,
+        blacklist_dirs: Vec<PathBuf>,
+        loose_lrc_dir: Option<PathBuf>,
+        organise_lrc: bool,
+    ) -> Self {
         let mut matcher = Self {
             root_dir,
             match_threshold: match_threshold.clamp(0.1, 0.99),
             blacklist_dirs,
+            loose_lrc_dir,
+            organise_lrc,
             entries: Vec::new(),
         };
         matcher.rescan();
@@ -532,11 +548,18 @@ impl LrcMatcher {
         root_dir: PathBuf,
         match_threshold: f64,
         blacklist_dirs: Vec<PathBuf>,
+        loose_lrc_dir: Option<PathBuf>,
+        organise_lrc: bool,
     ) -> bool {
         self.match_threshold = match_threshold.clamp(0.1, 0.99);
-        if self.root_dir != root_dir || self.blacklist_dirs != blacklist_dirs {
+        self.organise_lrc = organise_lrc;
+        if self.root_dir != root_dir
+            || self.blacklist_dirs != blacklist_dirs
+            || self.loose_lrc_dir != loose_lrc_dir
+        {
             self.root_dir = root_dir;
             self.blacklist_dirs = blacklist_dirs;
+            self.loose_lrc_dir = loose_lrc_dir;
             self.rescan();
             return true;
         }
@@ -622,65 +645,78 @@ impl LrcMatcher {
         self.entries.len()
     }
 
-    /// Recursively scan `root_dir` for all `.lrc` files.
+    /// Recursively scan `root_dir` (and `loose_lrc_dir` if outside `root_dir`) for all `.lrc` files.
     pub fn rescan(&mut self) {
         self.entries.clear();
-        if !self.root_dir.exists() {
-            return;
+
+        let mut scan_roots = Vec::new();
+        if self.root_dir.exists() {
+            scan_roots.push(self.root_dir.clone());
+        }
+        if let Some(ref loose_dir) = self.loose_lrc_dir {
+            if loose_dir.exists() && !loose_dir.starts_with(&self.root_dir) {
+                scan_roots.push(loose_dir.clone());
+            }
         }
 
-        for entry in WalkDir::new(&self.root_dir)
-            .follow_links(true)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if !path.is_file() || is_path_blacklisted(path, &self.blacklist_dirs) {
-                continue;
+        for scan_root in scan_roots {
+            for entry in WalkDir::new(&scan_root)
+                .follow_links(true)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                let path = entry.path();
+                if !path.is_file() || is_path_blacklisted(path, &self.blacklist_dirs) {
+                    continue;
+                }
+                let is_lrc = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext.eq_ignore_ascii_case("lrc"))
+                    .unwrap_or(false);
+                if !is_lrc {
+                    continue;
+                }
+                if self.entries.iter().any(|e| e.path == path) {
+                    continue;
+                }
+
+                let file_stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let norm_stem = normalize(&file_stem);
+                let stripped_stem =
+                    normalize(&strip_leading_track_num(&strip_decorations(&file_stem)));
+
+                let parent_dir = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .map(normalize)
+                    .unwrap_or_default();
+
+                let grandparent_dir = path
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .map(normalize)
+                    .unwrap_or_default();
+
+                let metadata = ParsedLrc::read_metadata_only(path).unwrap_or_default();
+
+                self.entries.push(IndexedLrc {
+                    path: path.to_path_buf(),
+                    file_stem,
+                    norm_stem,
+                    stripped_stem,
+                    parent_dir,
+                    grandparent_dir,
+                    metadata,
+                });
             }
-            let is_lrc = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.eq_ignore_ascii_case("lrc"))
-                .unwrap_or(false);
-            if !is_lrc {
-                continue;
-            }
-
-            let file_stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_string();
-            let norm_stem = normalize(&file_stem);
-            let stripped_stem = normalize(&strip_leading_track_num(& strip_decorations(&file_stem)));
-
-            let parent_dir = path
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .map(normalize)
-                .unwrap_or_default();
-
-            let grandparent_dir = path
-                .parent()
-                .and_then(|p| p.parent())
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .map(normalize)
-                .unwrap_or_default();
-
-            let metadata = ParsedLrc::read_metadata_only(path).unwrap_or_default();
-
-            self.entries.push(IndexedLrc {
-                path: path.to_path_buf(),
-                file_stem,
-                norm_stem,
-                stripped_stem,
-                parent_dir,
-                grandparent_dir,
-                metadata,
-            });
         }
         self.entries.shrink_to_fit();
     }
@@ -849,36 +885,91 @@ impl LrcMatcher {
         None
     }
 
-    /// Fallback path inside `self.root_dir` (`<Artist> - <Title>.lrc`) when `local_only_lyrics` is enabled
-    /// and no matching local audio file was found on disk.
-    pub fn fallback_root_lrc_path(&self, query: &TrackQuery) -> Option<PathBuf> {
-        if !self.root_dir.is_dir() || query.title.trim().is_empty() {
+    /// Resolve the destination `.lrc` path inside `loose_lrc_dir` (or `root_dir` if `loose_lrc_dir` is unset)
+    /// when a track has no matching local audio file (e.g. when listening from a streaming service).
+    ///
+    /// When `self.organise_lrc` is `true`, creates an `<Artist>/<Album>/<Track>.lrc` directory hierarchy.
+    /// When `self.organise_lrc` is `false`, creates `<Artist> - <Track>.lrc` flat inside `loose_lrc_dir`.
+    pub fn resolve_loose_lrc_path(&self, query: &TrackQuery, lrc: &ParsedLrc) -> Option<PathBuf> {
+        let base_dir = self.loose_lrc_dir.as_ref().unwrap_or(&self.root_dir);
+        if query.title.trim().is_empty() && lrc.metadata.title.is_none() {
             return None;
         }
+
         let cleaned = clean_video_metadata(query);
-        let raw_name = if !cleaned.core_artist.is_empty() {
-            format!("{} - {}", cleaned.core_artist, cleaned.core_title)
+        let artist_raw = if !cleaned.core_artist.trim().is_empty() {
+            cleaned.core_artist.trim()
+        } else if let Some(ref ar) = lrc.metadata.artist {
+            ar.trim()
+        } else if !cleaned.artist.trim().is_empty() {
+            cleaned.artist.trim()
         } else {
-            cleaned.core_title
+            ""
         };
-        let safe_stem: String = raw_name
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                    '_'
-                } else {
-                    c
-                }
+
+        let album_raw = cleaned
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                lrc.metadata
+                    .album
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !is_generic_video_album(s))
             })
-            .collect();
-        let trimmed = safe_stem.trim();
-        if trimmed.is_empty() {
+            .unwrap_or("Unknown Album");
+
+        let title_raw = if !cleaned.core_title.trim().is_empty() {
+            cleaned.core_title.trim()
+        } else if let Some(ref ti) = lrc.metadata.title {
+            ti.trim()
+        } else {
+            cleaned.title.trim()
+        };
+
+        let safe_title = sanitize_path_component(title_raw);
+        if safe_title.is_empty() {
             return None;
         }
-        Some(self.root_dir.join(format!("{}.lrc", trimmed)))
+
+        if self.organise_lrc {
+            let safe_artist = {
+                let s = sanitize_path_component(artist_raw);
+                if s.is_empty() {
+                    String::from("Unknown Artist")
+                } else {
+                    s
+                }
+            };
+            let safe_album = {
+                let s = sanitize_path_component(album_raw);
+                if s.is_empty() {
+                    String::from("Unknown Album")
+                } else {
+                    s
+                }
+            };
+            Some(
+                base_dir
+                    .join(safe_artist)
+                    .join(safe_album)
+                    .join(format!("{}.lrc", safe_title)),
+            )
+        } else {
+            let safe_artist = sanitize_path_component(artist_raw);
+            let stem = if !safe_artist.is_empty() {
+                format!("{} - {}", safe_artist, safe_title)
+            } else {
+                safe_title
+            };
+            Some(base_dir.join(format!("{}.lrc", stem)))
+        }
     }
 
     /// Save fetched remote lyrics as a `.lrc` sidecar file next to the matching local audio file
+    /// (or into `loose_lrc_dir` under `<Artist>/<Album>/<Track>.lrc` when no local audio file matches)
     /// when its confidence score meets `save_lrc_threshold`.
     /// Will not overwrite an existing non-empty `.lrc` file unless `verify_lyrics` is true and the existing file fails verification.
     pub fn save_fetched_sidecar(
@@ -886,17 +977,18 @@ impl LrcMatcher {
         query: &TrackQuery,
         lrc: &ParsedLrc,
         save_lrc_threshold: f64,
-        fallback_to_root_dir: bool,
+        fallback_to_loose_dir: bool,
         verify_lyrics: bool,
     ) -> Option<PathBuf> {
         if !lrc.is_strictly_synced() || lrc.match_score < save_lrc_threshold {
             return None;
         }
+        let allow_loose = fallback_to_loose_dir || self.loose_lrc_dir.is_some();
         let target_path = self
             .resolve_sidecar_lrc_target(query, save_lrc_threshold)
             .or_else(|| {
-                if fallback_to_root_dir {
-                    self.fallback_root_lrc_path(query)
+                if allow_loose {
+                    self.resolve_loose_lrc_path(query, lrc)
                 } else {
                     None
                 }
@@ -919,9 +1011,22 @@ impl LrcMatcher {
             }
         }
 
-        lrc.save_to_file(&target_path).ok()?;
+        // Ensure metadata tags ([ti:], [ar:], [al:]) are populated on the saved LRC
+        let mut to_save = lrc.clone();
+        let cleaned = clean_video_metadata(query);
+        if to_save.metadata.title.is_none() && !cleaned.core_title.is_empty() {
+            to_save.metadata.title = Some(cleaned.core_title);
+        }
+        if to_save.metadata.artist.is_none() && !cleaned.core_artist.is_empty() {
+            to_save.metadata.artist = Some(cleaned.core_artist);
+        }
+        if to_save.metadata.album.is_none() {
+            to_save.metadata.album = cleaned.album;
+        }
 
-        // Immediately index the newly saved sidecar `.lrc` file
+        to_save.save_to_file(&target_path).ok()?;
+
+        // Immediately index the newly saved `.lrc` file
         let file_stem = target_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -950,7 +1055,7 @@ impl LrcMatcher {
             stripped_stem,
             parent_dir,
             grandparent_dir,
-            metadata: lrc.metadata.clone(),
+            metadata: to_save.metadata,
         });
 
         Some(target_path)
@@ -2033,6 +2138,25 @@ fn extract_url_file_stem(url: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn sanitize_path_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned
+        .trim()
+        .trim_matches('.')
+        .trim()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2371,6 +2495,45 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(matcher.smart_identify_track(&q_regular), None);
+
+        // 7. Loose LRC directory & organise_lrc (<Artist>/<Album>/<Track>.lrc hierarchy) for streamed songs
+        let loose_dir = temp_dir.join("Loose");
+        let mut org_matcher = LrcMatcher::with_config(
+            temp_dir.clone(),
+            0.62,
+            Vec::new(),
+            Some(loose_dir.clone()),
+            true,
+        );
+        let q_stream = TrackQuery {
+            title: "Veridis Quo".to_string(),
+            artists: vec!["Daft Punk".to_string()],
+            album: Some("Discovery".to_string()),
+            url: Some("spotify:track:2LD2gT7gwAurzdQDQtILds".to_string()),
+            ..Default::default()
+        };
+        let mut streamed_lrc = ParsedLrc::parse(
+            "[00:05.00]Line one of synced lyrics\n[00:10.00]Line two of synced lyrics\n",
+        );
+        streamed_lrc.match_score = 0.95;
+
+        let saved_org = org_matcher
+            .save_fetched_sidecar(&q_stream, &streamed_lrc, 0.85, false, true)
+            .expect("Should save unmatched streamed lyrics into loose_lrc_dir");
+        assert_eq!(
+            saved_org,
+            loose_dir
+                .join("Daft Punk")
+                .join("Discovery")
+                .join("Veridis Quo.lrc")
+        );
+        assert!(saved_org.is_file());
+
+        // Subsequent play of the same streamed track matches the organized loose .lrc file locally
+        assert_eq!(
+            org_matcher.find_best_match(&q_stream).map(|m| m.path),
+            Some(saved_org)
+        );
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

@@ -68,6 +68,8 @@ prefer_uncensored = true
 enable_metadata_identify = true
 save_lrc_file = true
 save_lrc_threshold = 0.85
+loose_lrc_dir = "Loose"
+organise_lrc = true
 local_only_lyrics = false
 fallback_priority = ["lrcmux", "lyricsplus", "lrclib", "kugou", "netease"]
 

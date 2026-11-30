@@ -153,6 +153,15 @@ save_lrc_file = true
 # Minimum confidence score (0.1 - 0.99) required to save fetched remote lyrics as a local .lrc file
 save_lrc_threshold = 0.85
 
+# Directory where fetched .lrc files without a matching local audio file (e.g. from streaming services)
+# are saved so they aren't dumped at the root of `lyrics_dir`.
+# Accepts an absolute/tilde path (e.g. "~/Music/LooseLyrics") or a subfolder name relative to `lyrics_dir`.
+loose_lrc_dir = "Loose"
+
+# Organise unmatched .lrc files inside `loose_lrc_dir` using an `<Artist>/<Album>/<Track>.lrc`
+# directory hierarchy (when false, saves flat as `<Artist> - <Track>.lrc` inside `loose_lrc_dir`).
+organise_lrc = true
+
 # When true, remote providers are used ONLY to find and download .lrc files locally,
 # and only locally downloaded .lrc files are displayed.
 local_only_lyrics = false

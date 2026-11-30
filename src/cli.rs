@@ -77,4 +77,12 @@ pub struct Cli {
     /// Enable or disable Smart Identification of instrumental/non-lyric media via metadata and folder names (overrides config.toml).
     #[arg(long = "smart-identification", alias = "smart-id")]
     pub smart_identification: Option<bool>,
+
+    /// Directory where fetched `.lrc` files without a matching local audio file are stored (overrides config.toml).
+    #[arg(long = "loose-lrc-dir", value_name = "DIR")]
+    pub loose_lrc_dir: Option<PathBuf>,
+
+    /// Organise unmatched `.lrc` files in `loose_lrc_dir` into an `<Artist>/<Album>/<Track>.lrc` hierarchy (overrides config.toml).
+    #[arg(long = "organise-lrc", alias = "organize-lrc")]
+    pub organise_lrc: Option<bool>,
 }

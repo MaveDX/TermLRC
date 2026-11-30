@@ -269,10 +269,21 @@ impl ParsedLrc {
     }
 
     /// Atomically write this `ParsedLrc` to a `.lrc` sidecar file on disk.
+    /// Automatically creates any missing parent directories (e.g. for `<Artist>/<Album>/<Track>.lrc`).
     /// Refuses to write unsynced or invalid lyrics so `.lrc` files on disk are always genuinely synced.
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
         if !self.is_strictly_synced() {
             anyhow::bail!("Refusing to save unsynced lyrics as an LRC file");
+        }
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).with_context(|| {
+                    format!(
+                        "Failed to create parent directories for LRC file: {}",
+                        parent.display()
+                    )
+                })?;
+            }
         }
         let content = self.to_lrc_string();
         let tmp_path = path.with_extension("lrc.tmp");
