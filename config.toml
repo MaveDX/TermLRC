@@ -13,11 +13,14 @@
 player = ""
 
 # -----------------------------------------------------------------------------
-# Display & Fonts (Kitty Graphics Pixel-Scrolling Mode)
+# Display & Fonts (Kitty / Sixel Pixel-Scrolling Mode)
 # -----------------------------------------------------------------------------
 
-# Enable Kitty Graphics Protocol mode for true pixel-level smooth scrolling (toggle live with 'x')
+# Enable Kitty Graphics Protocol mode for true pixel-level smooth scrolling (cycle Kitty -> Sixel -> Text live with 'x')
 kitty_graphics = true
+
+# Enable Sixel graphics mode for pixel-level smooth scrolling in Sixel-capable terminals (takes precedence over kitty_graphics)
+sixel_graphics = false
 
 # Primary font family name (e.g. "Noto Sans", "IBM Plex Sans JP", "Maple Mono NF", "DejaVu Sans")
 # Matched case-insensitively against installed system fonts.

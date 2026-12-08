@@ -10,7 +10,7 @@ mod ui;
 use anyhow::Result;
 use clap::Parser;
 use cli::Cli;
-use config::SettingsManager;
+use config::{GraphicsProtocol, SettingsManager};
 use crossterm::{
     cursor::{Hide, Show},
     event::{
@@ -304,7 +304,7 @@ impl App {
     fn tick(&mut self, dt_secs: f64) -> (LyricSyncState, bool) {
         let mut mode_switched = false;
         if let Some(updated) = self.settings_mgr.poll_reload().cloned() {
-            let prev_kitty = self.ui.kitty_graphics;
+            let prev_protocol = self.ui.graphics_protocol;
             self.ui.apply_settings(&updated);
             self.kitty.update_fonts_if_changed(
                 &updated.font_path,
@@ -312,7 +312,7 @@ impl App {
                 &updated.fallback_fonts,
             );
             self.kitty.invalidate();
-            if prev_kitty != self.ui.kitty_graphics {
+            if prev_protocol != self.ui.graphics_protocol {
                 mode_switched = true;
             }
             self.tracker
@@ -525,7 +525,7 @@ fn run_event_loop(
             terminal.clear()?;
         }
 
-        if app.ui.kitty_graphics {
+        if app.ui.is_pixel_mode() {
             app.kitty
                 .render_frame(app.current_lrc.as_ref(), &sync, &app.ui)?;
         } else {
@@ -540,7 +540,7 @@ fn run_event_loop(
             match event::read()? {
                 Event::Resize(_, _) => {
                     app.kitty.invalidate();
-                    if app.ui.kitty_graphics {
+                    if app.ui.is_pixel_mode() {
                         let _ = app.kitty.clear_placements();
                     }
                     terminal.clear()?;
@@ -554,7 +554,11 @@ fn run_event_loop(
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
                         KeyCode::Char('x') => {
-                            app.ui.kitty_graphics = !app.ui.kitty_graphics;
+                            app.ui.graphics_protocol = match app.ui.graphics_protocol {
+                                GraphicsProtocol::Kitty => GraphicsProtocol::Sixel,
+                                GraphicsProtocol::Sixel => GraphicsProtocol::None,
+                                GraphicsProtocol::None => GraphicsProtocol::Kitty,
+                            };
                             let _ = app.kitty.clear_placements();
                             terminal.clear()?;
                         }
@@ -576,7 +580,7 @@ fn run_event_loop(
                             app.ui.user_offset_ms = 0;
                         }
                         KeyCode::Char('[') => {
-                            if app.ui.kitty_graphics {
+                            if app.ui.is_pixel_mode() {
                                 app.ui.pixel_line_spacing =
                                     (app.ui.pixel_line_spacing - 4.0).max(20.0);
                                 app.kitty.invalidate();
@@ -585,7 +589,7 @@ fn run_event_loop(
                             }
                         }
                         KeyCode::Char(']') => {
-                            if app.ui.kitty_graphics {
+                            if app.ui.is_pixel_mode() {
                                 app.ui.pixel_line_spacing =
                                     (app.ui.pixel_line_spacing + 4.0).min(160.0);
                                 app.kitty.invalidate();

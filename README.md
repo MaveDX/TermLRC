@@ -45,6 +45,7 @@ lyrics_dir = "/path/to/music"
 
 # Display & Fonts
 kitty_graphics = true
+sixel_graphics = false
 font_family = "Inter"
 font_size_active = 25.0
 font_size_inactive = 17.5

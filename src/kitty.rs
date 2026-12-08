@@ -1,3 +1,4 @@
+use crate::config::GraphicsProtocol;
 use crate::lrc::{LyricSyncState, ParsedLrc};
 use crate::providers::LookupStatus;
 use crate::ui::UiState;
@@ -77,14 +78,16 @@ impl FontStack {
     }
 }
 
-/// Kitty Graphics Protocol pixel-level smooth scrolling renderer with multi-font CJK fallback
-/// and guaranteed non-overlapping bounding-box layout.
+/// Pixel-level smooth scrolling renderer supporting Kitty Graphics Protocol and Sixel,
+/// with multi-font CJK fallback and guaranteed non-overlapping bounding-box layout.
 pub struct KittyRenderer {
     fonts: FontStack,
     font_config_key: (String, String, Vec<String>),
     rgba_buf: Vec<u8>,
     out_buf: Vec<u8>,
+    sixel_band_bits: Vec<u8>,
     use_shm: bool,
+    used_kitty: bool,
     last_shm_path: Option<PathBuf>,
     frame_seq: u64,
     last_state_key: Option<FrameStateKey>,
@@ -92,6 +95,7 @@ pub struct KittyRenderer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FrameStateKey {
+    protocol: GraphicsProtocol,
     width: u32,
     height: u32,
     has_lrc: bool,
@@ -125,7 +129,9 @@ impl KittyRenderer {
             ),
             rgba_buf: Vec::new(),
             out_buf: Vec::with_capacity(4096),
+            sixel_band_bits: Vec::new(),
             use_shm,
+            used_kitty: false,
             last_shm_path: None,
             frame_seq: 0,
             last_state_key: None,
@@ -156,28 +162,32 @@ impl KittyRenderer {
         self.last_state_key = None;
     }
 
-    /// Delete all active Kitty graphics placements, release the pixel framebuffer, and clean up SHM.
+    /// Delete active Kitty graphics placements (if used), release pixel buffers, and clean up SHM.
     pub fn clear_placements(&mut self) -> Result<()> {
         if let Some(prev) = self.last_shm_path.take() {
             let _ = fs::remove_file(prev);
         }
         self.rgba_buf = Vec::new();
         self.out_buf = Vec::new();
+        self.sixel_band_bits = Vec::new();
         self.last_state_key = None;
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\")?;
-        stdout.flush()?;
+        if self.used_kitty {
+            self.used_kitty = false;
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\")?;
+            stdout.flush()?;
+        }
         Ok(())
     }
 
-    /// Render the current lyrics frame at pixel precision and transmit via Kitty Graphics Protocol.
+    /// Render the current lyrics frame at pixel precision and transmit via Kitty or Sixel graphics.
     pub fn render_frame(
         &mut self,
         lrc: Option<&ParsedLrc>,
         sync: &LyricSyncState,
         ui: &UiState,
     ) -> Result<()> {
-        let (width, height) = query_pixel_dimensions();
+        let (width, height) = query_pixel_dimensions(ui.graphics_protocol);
         if width < 32 || height < 32 {
             return Ok(());
         }
@@ -196,6 +206,7 @@ impl KittyRenderer {
 
         let scroll_px = ui.scroll_line * ui.pixel_line_spacing as f64;
         let state_key = FrameStateKey {
+            protocol: ui.graphics_protocol,
             width,
             height,
             has_lrc: lrc.is_some(),
@@ -237,10 +248,37 @@ impl KittyRenderer {
             ui,
         );
 
-        self.transmit_rgba_frame(width, height)
+        match ui.graphics_protocol {
+            GraphicsProtocol::Kitty => self.transmit_rgba_frame(width, height),
+            GraphicsProtocol::Sixel => self.transmit_sixel_frame(width, height),
+            GraphicsProtocol::None => Ok(()),
+        }
+    }
+
+    fn transmit_sixel_frame(&mut self, width: u32, height: u32) -> Result<()> {
+        self.out_buf.clear();
+        self.out_buf.extend_from_slice(b"\x1b[?2026h\x1b[H");
+        encode_rgba_to_sixel(
+            &self.rgba_buf,
+            width,
+            height,
+            &mut self.sixel_band_bits,
+            &mut self.out_buf,
+        );
+        self.out_buf.extend_from_slice(b"\x1b[?2026l");
+
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&self.out_buf)?;
+        stdout.flush()?;
+
+        if self.out_buf.capacity() > 262_144 {
+            self.out_buf.shrink_to(65_536);
+        }
+        Ok(())
     }
 
     fn transmit_rgba_frame(&mut self, width: u32, height: u32) -> Result<()> {
+        self.used_kitty = true;
         if let Some(prev_path) = self.last_shm_path.take() {
             if prev_path.exists() {
                 let _ = fs::remove_file(&prev_path);
@@ -315,22 +353,33 @@ impl Drop for KittyRenderer {
     }
 }
 
-fn query_pixel_dimensions() -> (u32, u32) {
-    if let Ok(ws) = window_size() {
+fn query_pixel_dimensions(protocol: GraphicsProtocol) -> (u32, u32) {
+    let (w, mut h) = if let Ok(ws) = window_size() {
         if ws.width > 0 && ws.height > 0 {
-            return (
-                (ws.width as u32).min(2560),
-                (ws.height as u32).min(1600),
-            );
-        }
-        if ws.columns > 0 && ws.rows > 0 {
-            return (
+            let mut h = (ws.height as u32).min(1600);
+            if protocol == GraphicsProtocol::Sixel && ws.rows > 0 {
+                let cell_h = ws.height as u32 / ws.rows as u32;
+                if cell_h > 0 {
+                    h = h.min(cell_h * ws.rows as u32);
+                }
+            }
+            ((ws.width as u32).min(2560), h)
+        } else if ws.columns > 0 && ws.rows > 0 {
+            (
                 (ws.columns as u32 * 10).min(2560),
                 (ws.rows as u32 * 20).min(1600),
-            );
+            )
+        } else {
+            (960, 540)
         }
+    } else {
+        (960, 540)
+    };
+
+    if protocol == GraphicsProtocol::Sixel {
+        h -= h % 6;
     }
-    (960, 540)
+    (w, h)
 }
 
 fn char_advance_px(fonts: &mut FontStack, scale: PxScale, ch: char) -> f32 {
@@ -1348,6 +1397,114 @@ fn collect_fontconfig_dirs(conf_file: &Path, dirs: &mut BTreeSet<PathBuf>) {
     }
 }
 
+fn encode_rgba_to_sixel(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    band_bits: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) {
+    const LEVELS: usize = 16;
+    let w = width as usize;
+    let num_bands = (height as usize) / 6;
+    if w == 0 || num_bands == 0 || rgba.len() < w * num_bands * 6 * 4 {
+        return;
+    }
+
+    let needed = LEVELS * w;
+    if band_bits.len() != needed {
+        band_bits.clear();
+        band_bits.resize(needed, 0);
+    }
+
+    let sixel_h = num_bands * 6;
+    let _ = write!(out, "\x1bP0;0;0q\"1;1;{};{}", w, sixel_h);
+    for level in 1..=LEVELS {
+        let pct = (level * 100 + LEVELS / 2) / LEVELS;
+        let _ = write!(out, "#{};2;{};{};{}", level, pct, pct, pct);
+    }
+
+    for band in 0..num_bands {
+        let y0 = band * 6;
+        let mut used_mask: u16 = 0;
+        let mut max_x = [0usize; LEVELS];
+
+        for dy in 0..6 {
+            let row_base = (y0 + dy) * w * 4;
+            let bit = 1u8 << dy;
+            for x in 0..w {
+                let alpha = rgba[row_base + x * 4 + 3];
+                if alpha >= 8 {
+                    let c = ((alpha as usize * LEVELS + 127) / 255) - 1;
+                    band_bits[c * w + x] |= bit;
+                    used_mask |= 1u16 << c;
+                    if x + 1 > max_x[c] {
+                        max_x[c] = x + 1;
+                    }
+                }
+            }
+        }
+
+        if used_mask == 0 {
+            write_sixel_rle(out, w, b'?');
+        } else {
+            let mut first_color = true;
+            for c in 0..LEVELS {
+                if used_mask & (1u16 << c) == 0 {
+                    continue;
+                }
+                if !first_color {
+                    out.push(b'$');
+                }
+                let _ = write!(out, "#{}", c + 1);
+
+                let end_x = if first_color { w } else { max_x[c] };
+                first_color = false;
+
+                let row = &band_bits[c * w..c * w + end_x];
+                let mut x = 0;
+                while x < end_x {
+                    let bits = row[x];
+                    let mut run = 1;
+                    while x + run < end_x && row[x + run] == bits {
+                        run += 1;
+                    }
+                    write_sixel_rle(out, run, bits + 63);
+                    x += run;
+                }
+
+                band_bits[c * w..c * w + max_x[c]].fill(0);
+            }
+        }
+
+        if band + 1 < num_bands {
+            out.push(b'-');
+        }
+    }
+
+    out.extend_from_slice(b"\x1b\\");
+}
+
+fn write_sixel_rle(out: &mut Vec<u8>, count: usize, ch: u8) {
+    if count >= 4 {
+        out.push(b'!');
+        let mut num_buf = [0u8; 10];
+        let mut n = count;
+        let mut i = num_buf.len();
+        while n > 0 {
+            i -= 1;
+            num_buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        out.extend_from_slice(&num_buf[i..]);
+        out.push(ch);
+    } else {
+        for _ in 0..count {
+            out.push(ch);
+        }
+    }
+}
+
 fn encode_base64_append(input: &[u8], out: &mut Vec<u8>) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     out.reserve(input.len().div_ceil(3) * 4);
@@ -1508,5 +1665,38 @@ mod tests {
         let (idx, gid) = fonts.resolve_char('A');
         assert_eq!(idx, 0);
         assert_ne!(gid.0, 0);
+    }
+
+    #[test]
+    fn test_sixel_encoder_blank_and_grayscale_pixels() {
+        let width = 8u32;
+        let height = 12u32; // 2 bands of 6 rows
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+
+        // Band 0: (0,0) and (0,1) at full alpha 255 -> level 16 (#16), bits = 0b000011 = 3 -> 'B'
+        rgba[3] = 255;
+        rgba[(width as usize) * 4 + 3] = 255;
+        // Band 0: (2,5) at alpha 128 -> level 8 (#8), bits = 0b100000 = 32 -> '_'
+        rgba[(5 * width as usize + 2) * 4 + 3] = 128;
+
+        // Band 1 is completely empty -> RLE "!8?"
+
+        let mut band_bits = Vec::new();
+        let mut out = Vec::new();
+        encode_rgba_to_sixel(&rgba, width, height, &mut band_bits, &mut out);
+
+        let s = String::from_utf8(out).expect("Sixel stream must be valid ASCII/UTF-8");
+        assert!(s.starts_with("\x1bP0;0;0q\"1;1;8;12#1;2;6;6;6"));
+        assert!(s.contains("#8;2;50;50;50"));
+        assert!(s.contains("#16;2;100;100;100"));
+        assert!(s.ends_with("#8??_!5?$#16B-!8?\x1b\\"));
+        assert!(
+            !s.ends_with("-\x1b\\"),
+            "Must not emit a trailing '-' after the final sixel band"
+        );
+        assert!(
+            band_bits.iter().all(|&b| b == 0),
+            "Scratch band_bits buffer must be cleanly zeroed after encoding"
+        );
     }
 }

@@ -1,4 +1,4 @@
-use crate::config::Settings;
+use crate::config::{GraphicsProtocol, Settings};
 use crate::lrc::{LyricSyncState, ParsedLrc};
 use crate::providers::LookupStatus;
 use ratatui::{
@@ -16,8 +16,8 @@ pub struct UiState {
     pub scroll_line: f64,
     /// Current floating-point scroll position in virtual terminal rows.
     pub scroll_y: f64,
-    /// Whether Kitty Graphics Protocol pixel-level scrolling is enabled.
-    pub kitty_graphics: bool,
+    /// Active pixel graphics protocol (`Kitty`, `Sixel`, or `None` for standard text TUI).
+    pub graphics_protocol: GraphicsProtocol,
     /// Configured primary font family name.
     pub font_family: String,
     /// Configured primary font file path.
@@ -75,7 +75,7 @@ impl UiState {
         Self {
             scroll_line: 0.0,
             scroll_y: 0.0,
-            kitty_graphics: s.kitty_graphics,
+            graphics_protocol: s.graphics_protocol(),
             font_family: s.font_family.clone(),
             font_path: s.font_path.clone(),
             fallback_fonts: s.fallback_fonts.clone(),
@@ -105,7 +105,7 @@ impl UiState {
     }
 
     pub fn apply_settings(&mut self, s: &Settings) {
-        self.kitty_graphics = s.kitty_graphics;
+        self.graphics_protocol = s.graphics_protocol();
         self.font_family = s.font_family.clone();
         self.font_path = s.font_path.clone();
         self.fallback_fonts = s.fallback_fonts.clone();
@@ -128,6 +128,10 @@ impl UiState {
         self.idle_symbol = s.idle_symbol.clone();
         self.show_lyrics_source = s.show_lyrics_source;
         self.lyrics_disabled_text = s.lyrics_disabled_text.clone();
+    }
+
+    pub fn is_pixel_mode(&self) -> bool {
+        self.graphics_protocol != GraphicsProtocol::None
     }
 
     pub fn reset_for_new_track(&mut self) {

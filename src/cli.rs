@@ -26,7 +26,11 @@ pub struct Cli {
     #[arg(long = "kitty")]
     pub kitty_graphics: Option<bool>,
 
-    /// Path to a custom .ttf or .otf font file for Kitty graphics mode (overrides config.toml).
+    /// Enable or disable Sixel graphics pixel-scrolling mode (overrides config.toml).
+    #[arg(long = "sixel")]
+    pub sixel_graphics: Option<bool>,
+
+    /// Path to a custom .ttf or .otf font file for pixel graphics mode (overrides config.toml).
     #[arg(long = "font", value_name = "FONT_PATH")]
     pub font_path: Option<PathBuf>,
 

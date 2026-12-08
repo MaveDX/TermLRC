@@ -10,6 +10,13 @@ use std::{
 const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../config.toml");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GraphicsProtocol {
+    None,
+    Kitty,
+    Sixel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FallbackProviderKind {
     LrcMux,
     LyricsPlus,
@@ -58,6 +65,7 @@ pub struct Settings {
     pub lyrics_dir: Option<String>,
     pub player: Option<String>,
     pub kitty_graphics: bool,
+    pub sixel_graphics: bool,
     pub font_family: String,
     pub font_path: String,
     pub fallback_fonts: Vec<String>,
@@ -127,6 +135,7 @@ impl Default for Settings {
             lyrics_dir: None,
             player: None,
             kitty_graphics: true,
+            sixel_graphics: false,
             font_family: String::from("Inter"),
             font_path: String::new(),
             fallback_fonts: vec![
@@ -234,6 +243,16 @@ impl Settings {
         out
     }
 
+    pub fn graphics_protocol(&self) -> GraphicsProtocol {
+        if self.sixel_graphics {
+            GraphicsProtocol::Sixel
+        } else if self.kitty_graphics {
+            GraphicsProtocol::Kitty
+        } else {
+            GraphicsProtocol::None
+        }
+    }
+
     pub fn text_alignment(&self) -> Alignment {
         match self.alignment.trim().to_ascii_lowercase().as_str() {
             "left" => Alignment::Left,
@@ -274,6 +293,15 @@ impl Settings {
         }
         if let Some(kitty) = cli.kitty_graphics {
             self.kitty_graphics = kitty;
+            if kitty && cli.sixel_graphics.is_none() {
+                self.sixel_graphics = false;
+            }
+        }
+        if let Some(sixel) = cli.sixel_graphics {
+            self.sixel_graphics = sixel;
+            if sixel && cli.kitty_graphics.is_none() {
+                self.kitty_graphics = false;
+            }
         }
         if let Some(ref font) = cli.font_path {
             if let Some(s) = font.to_str() {
@@ -529,5 +557,20 @@ mod tests {
                 FallbackProviderKind::KuGou,
             ]
         );
+    }
+
+    #[test]
+    fn test_graphics_protocol_resolution() {
+        let mut s = Settings::default();
+        assert_eq!(s.graphics_protocol(), GraphicsProtocol::Kitty);
+
+        s.sixel_graphics = true;
+        assert_eq!(s.graphics_protocol(), GraphicsProtocol::Sixel);
+
+        s.kitty_graphics = false;
+        assert_eq!(s.graphics_protocol(), GraphicsProtocol::Sixel);
+
+        s.sixel_graphics = false;
+        assert_eq!(s.graphics_protocol(), GraphicsProtocol::None);
     }
 }
