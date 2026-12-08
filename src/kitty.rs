@@ -257,7 +257,7 @@ impl KittyRenderer {
 
     fn transmit_sixel_frame(&mut self, width: u32, height: u32) -> Result<()> {
         self.out_buf.clear();
-        self.out_buf.extend_from_slice(b"\x1b[?2026h\x1b[H");
+        self.out_buf.extend_from_slice(b"\x1b[?2026h\x1b[2J\x1b[H");
         encode_rgba_to_sixel(
             &self.rgba_buf,
             width,
@@ -1418,12 +1418,14 @@ fn encode_rgba_to_sixel(
     }
 
     let sixel_h = num_bands * 6;
-    let _ = write!(out, "\x1bP0;0;0q\"1;1;{};{}", w, sixel_h);
+    // P2=1 keeps unset pixels transparent so text renders directly over the terminal background
+    let _ = write!(out, "\x1bP0;1;0q\"1;1;{};{}", w, sixel_h);
     for level in 1..=LEVELS {
         let pct = (level * 100 + LEVELS / 2) / LEVELS;
         let _ = write!(out, "#{};2;{};{};{}", level, pct, pct, pct);
     }
 
+    let mut pending_newlines = 0usize;
     for band in 0..num_bands {
         let y0 = band * 6;
         let mut used_mask: u16 = 0;
@@ -1434,7 +1436,7 @@ fn encode_rgba_to_sixel(
             let bit = 1u8 << dy;
             for x in 0..w {
                 let alpha = rgba[row_base + x * 4 + 3];
-                if alpha >= 8 {
+                if alpha >= 16 {
                     let c = ((alpha as usize * LEVELS + 127) / 255) - 1;
                     band_bits[c * w + x] |= bit;
                     used_mask |= 1u16 << c;
@@ -1446,39 +1448,40 @@ fn encode_rgba_to_sixel(
         }
 
         if used_mask == 0 {
-            write_sixel_rle(out, w, b'?');
-        } else {
-            let mut first_color = true;
-            for c in 0..LEVELS {
-                if used_mask & (1u16 << c) == 0 {
-                    continue;
-                }
-                if !first_color {
-                    out.push(b'$');
-                }
-                let _ = write!(out, "#{}", c + 1);
-
-                let end_x = if first_color { w } else { max_x[c] };
-                first_color = false;
-
-                let row = &band_bits[c * w..c * w + end_x];
-                let mut x = 0;
-                while x < end_x {
-                    let bits = row[x];
-                    let mut run = 1;
-                    while x + run < end_x && row[x + run] == bits {
-                        run += 1;
-                    }
-                    write_sixel_rle(out, run, bits + 63);
-                    x += run;
-                }
-
-                band_bits[c * w..c * w + max_x[c]].fill(0);
-            }
+            pending_newlines += 1;
+            continue;
         }
 
-        if band + 1 < num_bands {
+        for _ in 0..pending_newlines {
             out.push(b'-');
+        }
+        pending_newlines = 1;
+
+        let mut first_color = true;
+        for c in 0..LEVELS {
+            if used_mask & (1u16 << c) == 0 {
+                continue;
+            }
+            if !first_color {
+                out.push(b'$');
+            }
+            first_color = false;
+            let _ = write!(out, "#{}", c + 1);
+
+            let end_x = max_x[c];
+            let row = &band_bits[c * w..c * w + end_x];
+            let mut x = 0;
+            while x < end_x {
+                let bits = row[x];
+                let mut run = 1;
+                while x + run < end_x && row[x + run] == bits {
+                    run += 1;
+                }
+                write_sixel_rle(out, run, bits + 63);
+                x += run;
+            }
+
+            band_bits[c * w..c * w + end_x].fill(0);
         }
     }
 
@@ -1670,7 +1673,7 @@ mod tests {
     #[test]
     fn test_sixel_encoder_blank_and_grayscale_pixels() {
         let width = 8u32;
-        let height = 12u32; // 2 bands of 6 rows
+        let height = 18u32; // 3 bands of 6 rows
         let mut rgba = vec![0u8; (width * height * 4) as usize];
 
         // Band 0: (0,0) and (0,1) at full alpha 255 -> level 16 (#16), bits = 0b000011 = 3 -> 'B'
@@ -1678,18 +1681,19 @@ mod tests {
         rgba[(width as usize) * 4 + 3] = 255;
         // Band 0: (2,5) at alpha 128 -> level 8 (#8), bits = 0b100000 = 32 -> '_'
         rgba[(5 * width as usize + 2) * 4 + 3] = 128;
-
-        // Band 1 is completely empty -> RLE "!8?"
+        // Band 1 is empty
+        // Band 2: (4,12) at full alpha 255 -> level 16 (#16), bits = 0b000001 = 1 -> '@'
+        rgba[(12 * width as usize + 4) * 4 + 3] = 255;
 
         let mut band_bits = Vec::new();
         let mut out = Vec::new();
         encode_rgba_to_sixel(&rgba, width, height, &mut band_bits, &mut out);
 
         let s = String::from_utf8(out).expect("Sixel stream must be valid ASCII/UTF-8");
-        assert!(s.starts_with("\x1bP0;0;0q\"1;1;8;12#1;2;6;6;6"));
+        assert!(s.starts_with("\x1bP0;1;0q\"1;1;8;18#1;2;6;6;6"));
         assert!(s.contains("#8;2;50;50;50"));
         assert!(s.contains("#16;2;100;100;100"));
-        assert!(s.ends_with("#8??_!5?$#16B-!8?\x1b\\"));
+        assert!(s.ends_with("#8??_$#16B--#16!4?@\x1b\\"));
         assert!(
             !s.ends_with("-\x1b\\"),
             "Must not emit a trailing '-' after the final sixel band"
